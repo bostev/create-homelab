@@ -1,117 +1,71 @@
-# 🛠️ create-homelab
+# 🛠️ Homelab & Proxmox Scripts
 
 [![Bash](https://img.shields.io/badge/Language-Bash-4EAA25?style=flat&logo=gnu-bash&logoColor=white)](https://www.gnu.org/software/bash/)
 [![Linux](https://img.shields.io/badge/OS-Linux-FCC624?style=flat&logo=linux&logoColor=black)](https://www.kernel.org/)
 [![Proxmox](https://img.shields.io/badge/Platform-Proxmox_VE-E57000?style=flat&logo=proxmox&logoColor=white)](https://www.proxmox.com/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Набор легковесных Bash-скриптов для автоматизации развертывания домашней лаборатории, базовой защиты Linux/VPS серверов и быстрого создания LXC-контейнеров с Python-окружением в Proxmox VE.
+Набор легковесных Bash-скриптов для быстрой настройки серверов и автоматизации создания LXC-контейнеров в Proxmox VE. 
 
 ---
 
-## ⚡ Быстрый запуск напрямую из GitHub
+## ⚡ Быстрый запуск (Установка в 1 клик)
 
-Скрипты можно выполнять в одну строку без клонирования всего репозитория.
+Вы можете запускать скрипты напрямую из GitHub без клонирования репозитория. Выберите нужный скрипт и скопируйте команду в терминал:
 
-### 1. Настройка домашней лаборатории (`homelab.sh`)
-*Установка системных утилит, Docker Engine и Compose:*
-
+### 1. Настройка нового сервера (`homelab.sh`)
+*Интерактивная базовая настройка Linux: создание пользователя, добавление SSH-ключа, настройка прав sudo и установка базовых утилит (htop, git, qemu-guest-agent).*
 ```bash
-# Через curl:
 curl -fsSL https://raw.githubusercontent.com/bostev/create-homelab/main/homelab.sh | sudo bash
-
-# Через wget:
-wget -qO- https://raw.githubusercontent.com/bostev/create-homelab/main/homelab.sh | sudo bash
 ```
 
----
-
-### 2. Базовый харденинг сервера (`secure-vps-minimal.sh`)
-*Настройка брандмауэра UFW, защита от брутфорса с Fail2ban и ограничение доступа по SSH:*
-
+### 2. Создание LXC Ubuntu + Docker (`secure-vps-minimal.sh`)
+*Интерактивное создание контейнера Ubuntu 22.04 в Proxmox с выбором ресурсов (CPU, RAM, Диск) и автоматическим включением поддержки Docker (nesting, keyctl).*
 ```bash
-# Через curl:
-curl -fsSL https://raw.githubusercontent.com/bostev/create-homelab/main/secure-vps-minimal.sh | sudo bash
-
-# Через wget:
-wget -qO- https://raw.githubusercontent.com/bostev/create-homelab/main/secure-vps-minimal.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/bostev/create-homelab/main/secure-vps-minimal.sh | bash
 ```
 
----
-
-### 3. Создание Python LXC-контейнера (`create-python-lxc.sh`)
-*Развертывание изолированного контейнера с Python 3, pip и venv (запускается в шелле Proxmox VE):*
-
+### 3. Быстрый LXC с Python (`create-python-lxc.sh`)
+*Автоматическое (в 1 клик) создание контейнера Debian 12 в Proxmox с уже установленным окружением Python 3, pip, venv и pipx.*
 ```bash
-# Через curl:
 curl -fsSL https://raw.githubusercontent.com/bostev/create-homelab/main/create-python-lxc.sh | bash
+```
 
-# Через wget:
-wget -qO- https://raw.githubusercontent.com/bostev/create-homelab/main/create-python-lxc.sh | bash
+### 4. Развертывание Docker-окружения (`setup_container.sh`)
+*Генерация готового Docker-окружения для Python-скрипта (Dockerfile, docker-compose.yml, main.py) и его автоматический запуск.*
+```bash
+curl -fsSL https://raw.githubusercontent.com/bostev/create-homelab/main/setup_container.sh | bash
 ```
 
 ---
 
-## 📌 Быстрый переход к файлам
+## 🚀 Что делает каждый скрипт?
 
-| Скрипт | Назначение | Исходный код | Прямая ссылка (Raw) |
-| :--- | :--- | :--- | :--- |
-| **`homelab.sh`** | Базовая среда хоумлаба, Docker, базовый софт | [Открыть код](./homelab.sh) | [Raw-файл](https://raw.githubusercontent.com/bostev/create-homelab/main/homelab.sh) |
-| **`secure-vps-minimal.sh`** | Минимальная защита и харденинг VPS/Linux | [Открыть код](./secure-vps-minimal.sh) | [Raw-файл](https://raw.githubusercontent.com/bostev/create-homelab/main/secure-vps-minimal.sh) |
-| **`create-python-lxc.sh`** | Автосоздание Proxmox LXC-контейнера под Python | [Открыть код](./create-python-lxc.sh) | [Raw-файл](https://raw.githubusercontent.com/bostev/create-homelab/main/create-python-lxc.sh) |
-
----
-
-## 🚀 Описание модулей
-
-### [`homelab.sh`](./homelab.sh)
-Основной скрипт развертывания хоумлаб-окружения:
-* Синхронизирует и обновляет системные репозитории (`apt update && apt upgrade`).
-* Устанавливает базовый набор утилит администратора (`curl`, `git`, `htop`, `tmux`, `jq` и др.).
-* Инсталлирует Docker Engine и Docker Compose из официальных репозиториев.
-* Подготавливает структуру рабочих каталогов для сервисов.
-
-### [`secure-vps-minimal.sh`](./secure-vps-minimal.sh)
-Быстрое приведение нового сервера к базовому стандарту безопасности:
-* Включает и конфигурирует `ufw` (запрещает все входящие подключения, кроме разрешенных).
-* Разворачивает и настраивает `fail2ban` для фильтрации попыток перебора паролей SSH.
-* Отключает вход по паролю (рекомендуется использовать SSH-ключи) и запрещает вход `root` по паролю.
-
-### [`create-python-lxc.sh`](./create-python-lxc.sh)
-Скрипт автоматизации для хоста Proxmox VE:
-* Загружает базовый образ контейнера (Debian / Ubuntu / Alpine).
-* Создает непривилегированный LXC-контейнер с предустановленными квотами CPU, RAM и диска.
-* Устанавливает `python3`, `python3-pip`, `python3-venv` и подготавливает изолированное виртуальное окружение для микросервисов и ботов.
+| Файл | Описание и функционал | Среда запуска |
+| :--- | :--- | :--- |
+| **`homelab.sh`** | Запрашивает пароль и SSH-ключ, создает надежного пользователя, настраивает sudo без пароля, устанавливает базовый софт. Отличный старт для голой ОС. | Любой Linux (с root) |
+| **`secure-vps-minimal.sh`** | Умный скрипт для Proxmox. Сам скачает шаблон Ubuntu, спросит ID, hostname, пароль и ресурсы. Умеет сразу включать фичи для работы Docker внутри LXC. | Proxmox VE |
+| **`create-python-lxc.sh`** | Максимально быстрый скрипт для Proxmox. Берет следующий свободный ID, скачивает Debian 12 и разворачивает Python-среду без лишних вопросов. | Proxmox VE |
+| **`setup_container.sh`** | Создает папку `app`, пишет туда все необходимые файлы для запуска Python в Docker и поднимает контейнер через `docker compose up -d`. | Любой Linux (с Docker) |
 
 ---
 
-## 📥 Альтернативный способ: локальный запуск
+## 📥 Альтернативный способ (Локальный запуск)
 
-Если вам нужно предварительно отредактировать параметры конфигурации:
+Если вы хотите сначала посмотреть или отредактировать код:
 
 ```bash
 git clone https://github.com/bostev/create-homelab.git
 cd create-homelab
 chmod +x *.sh
 
-# Запуск выбранного скрипта:
+# Запуск, например, настройки сервера:
 sudo ./homelab.sh
-# или
-sudo ./secure-vps-minimal.sh
-# или (в консоли Proxmox)
-./create-python-lxc.sh
 ```
 
 ---
 
 ## 📋 Системные требования
 
-* **ОС:** Debian 11/12 или Ubuntu 20.04/22.04/24.04 LTS.
-* **Proxmox:** VE 7.x или 8.x (только для `create-python-lxc.sh`).
-* **Права:** Пользователь с правами `sudo` или `root`.
-
----
-
-## ⚠️ Предостережение (Disclaimer)
-
-Перед запуском скриптов через пайплайн `curl ... | sudo bash` всегда рекомендуется предварительно просмотреть исходный код на предмет совместимости с вашей конфигурацией сети и портами SSH.
+* **ОС:** Debian 11/12 или Ubuntu 20.04/22.04 LTS.
+* **Proxmox:** VE 7.x или 8.x (для скриптов создания LXC).
+* **Права:** Для выполнения требуется пользователь с правами `root` или `sudo`.
