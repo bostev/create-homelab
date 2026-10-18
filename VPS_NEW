@@ -1,0 +1,40 @@
+#!/bin/bash
+
+echo "=== Первоначальная настройка VPS ==="
+
+# 1. Запрос имени нового пользователя
+read -p "Введите имя для нового пользователя: " NEW_USER
+
+# Создание пользователя и выдача прав sudo
+adduser "$NEW_USER"
+usermod -aG sudo "$NEW_USER"
+
+# Копирование публичных SSH-ключей root для нового пользователя
+if [ -d "$HOME/.ssh" ]; then
+    rsync --archive --chown=${NEW_USER}:${NEW_USER} ~/.ssh /home/${NEW_USER}/
+    echo "SSH-ключи успешно скопированы."
+fi
+
+# 2. Настройка SSH
+# Генерация случайного порта в диапазоне 10000 - 60000
+RANDOM_PORT=$(shuf -i 10000-60000 -n 1)
+echo "Сгенерирован новый SSH порт: $RANDOM_PORT"
+
+# Замена порта и отключение авторизации от имени root
+sed -i "s/^#\?Port .*/Port $RANDOM_PORT/" /etc/ssh/sshd_config
+sed -i "s/^#\?PermitRootLogin .*/PermitRootLogin no/" /etc/ssh/sshd_config
+
+# 3. Базовая настройка файрвола (UFW)
+apt-get update && apt-get install ufw -y
+ufw allow $RANDOM_PORT/tcp
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw --force enable
+
+# Перезапуск SSH-сервера для применения изменений
+systemctl restart ssh
+
+echo "=== Настройка завершена ==="
+echo "Новый пользователь: $NEW_USER"
+echo "Новый SSH порт: $RANDOM_PORT"
+echo "ВАЖНО: Перед тем как закрыть текущую сессию, обязательно откройте новую вкладку терминала и попробуйте подключиться под новым пользователем!"
