@@ -1,0 +1,241 @@
+#!/bin/bash
+set -euo pipefail
+
+# ======================================================
+# НАСТРАИВАЕМЫЕ ПАРАМЕТРЫ
+# ======================================================
+USERNAME="morkovka"             # Имя нового пользователя
+OPEN_HTTP=true                  # Открыть порты 80/443 для веб-серверов? (true/false)
+LOG_FILE="/root/vps_setup.log"
+
+# ======================================================
+# ЦВЕТА И ЛОГГИРОВАНИЕ
+# ======================================================
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+log() { echo -e "${GREEN}[+]${NC} $1" | tee -a "$LOG_FILE"; }
+error() { echo -e "${RED}[-]${NC} $1" | tee -a "$LOG_FILE"; exit 1; }
+
+# ======================================================
+# 1. БАЗОВЫЕ ПРОВЕРКИ И ВВОД ДАННЫХ
+# ======================================================
+if [[ $EUID -ne 0 ]]; then
+    error "Запустите скрипт с правами root!"
+fi
+
+log "Определение ОС..."
+if ! grep -Eqi "debian|ubuntu" /etc/os-release; then
+    error "Этот скрипт предназначен только для Debian или Ubuntu."
+fi
+
+# Автоматическая генерация нестандартного SSH порта (от 10000 до 65000)
+SSH_PORT=$(shuf -i 10000-65000 -n 1)
+log "Сгенерирован случайный SSH порт: $SSH_PORT"
+
+# Интерактивный запрос публичного SSH-ключа
+echo -e "${YELLOW}Пожалуйста, вставьте ваш публичный SSH ключ (например, ssh-ed25519 AAA... или ssh-rsa AAA...):${NC}"
+read -r LOCAL_PUB_KEY
+
+# Проверка, что пользователь не ввел пустую строку
+while [[ -z "$LOCAL_PUB_KEY" ]]; do
+    echo -e "${RED}Ошибка: ключ не может быть пустым.${NC} Вставьте ваш публичный SSH ключ:"
+    read -r LOCAL_PUB_KEY
+done
+
+log "Ключ получен, продолжаем настройку..."
+
+# ======================================================
+# 2. ОБНОВЛЕНИЕ И БАЗОВЫЕ ПАКЕТЫ
+# ======================================================
+log "Обновление системы и установка пакетов (это может занять пару минут)..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y -q >/dev/null
+apt-get upgrade -y -q >/dev/null
+apt-get install -y -q curl wget ufw fail2ban unattended-upgrades software-properties-common iptables >/dev/null
+
+cat > /etc/apt/apt.conf.d/20auto-upgrades <<EOF
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+
+# ======================================================
+# 3. СОЗДАНИЕ ПОЛЬЗОВАТЕЛЯ И SSH КЛЮЧИ
+# ======================================================
+if ! id "$USERNAME" &>/dev/null; then
+    log "Создание пользователя $USERNAME..."
+    USER_PASS=$(openssl rand -base64 16)
+    
+    useradd -m -s /bin/bash "$USERNAME"
+    echo "$USERNAME:$USER_PASS" | chpasswd
+    usermod -aG sudo "$USERNAME"
+else
+    log "Пользователь $USERNAME уже существует."
+    USER_PASS="<существующий_пароль>"
+fi
+
+log "Установка SSH-ключей для пользователя $USERNAME..."
+mkdir -p /home/"$USERNAME"/.ssh
+# Используем -F для точного совпадения строки ключа
+if ! grep -Fqs "$LOCAL_PUB_KEY" /home/"$USERNAME"/.ssh/authorized_keys 2>/dev/null; then
+    echo "$LOCAL_PUB_KEY" >> /home/"$USERNAME"/.ssh/authorized_keys
+fi
+chown -R "$USERNAME":"$USERNAME" /home/"$USERNAME"/.ssh
+chmod 700 /home/"$USERNAME"/.ssh
+chmod 600 /home/"$USERNAME"/.ssh/authorized_keys
+
+# ======================================================
+# 4. НАСТРОЙКА SSHD
+# ======================================================
+log "Настройка конфигурации SSH..."
+SSHD_CONFIG="/etc/ssh/sshd_config"
+cp "$SSHD_CONFIG" "${SSHD_CONFIG}.$(date +%F_%T).bak"
+
+# Отключение сокета (для Ubuntu 22.10+) и включение классической службы
+systemctl disable --now ssh.socket 2>/dev/null || true
+systemctl enable ssh 2>/dev/null || systemctl enable sshd
+systemctl daemon-reload
+
+set_sshd_param() {
+    local param=$1
+    local value=$2
+    local file=$3
+    # Удаляем старые параметры, чтобы избежать дублирования
+    sed -i -E "/^#?[[:space:]]*\b${param}\b[[:space:]]+.*/d" "$file"
+    # Добавляем параметр в самое начало файла
+    sed -i "1i ${param} ${value}" "$file"
+}
+
+set_sshd_param "Port" "$SSH_PORT" "$SSHD_CONFIG"
+set_sshd_param "PermitRootLogin" "no" "$SSHD_CONFIG"
+set_sshd_param "PasswordAuthentication" "no" "$SSHD_CONFIG"
+set_sshd_param "PubkeyAuthentication" "yes" "$SSHD_CONFIG"
+set_sshd_param "X11Forwarding" "no" "$SSHD_CONFIG"
+
+mkdir -p /run/sshd
+chmod 0755 /run/sshd
+
+if ! sshd -t; then
+    LATEST_BAK=$(ls -t "${SSHD_CONFIG}".*.bak | head -1)
+    mv "$LATEST_BAK" "$SSHD_CONFIG"
+    error "Ошибка синтаксиса SSH. Откат изменений. Служба не была перезапущена."
+fi
+
+log "Перезапуск SSH на порту $SSH_PORT..."
+systemctl restart ssh 2>/dev/null || systemctl restart sshd
+
+# ======================================================
+# 5. НАСТРОЙКА UFW И ПАТЧ ДЛЯ DOCKER
+# ======================================================
+log "Настройка брандмауэра UFW..."
+ufw --force reset >/dev/null
+ufw default deny incoming
+ufw default allow outgoing
+
+ufw limit "$SSH_PORT"/tcp comment 'SSH Port Custom'
+
+if [[ "$OPEN_HTTP" == true ]]; then
+    ufw allow 80/tcp comment 'HTTP'
+    ufw allow 443/tcp comment 'HTTPS'
+fi
+
+log "Патчинг UFW для безопасной работы с Docker..."
+if ! grep -q "# BEGIN UFW AND DOCKER" /etc/ufw/after.rules; then
+cat >> /etc/ufw/after.rules <<EOF
+
+# BEGIN UFW AND DOCKER
+*filter
+:ufw-user-forward - [0:0]
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -j RETURN -s 10.0.0.0/8
+-A DOCKER-USER -j RETURN -s 172.16.0.0/12
+-A DOCKER-USER -j RETURN -s 192.168.0.0/16
+-A DOCKER-USER -p udp -m udp --sport 53 --dport 1024:65535 -j RETURN
+-A DOCKER-USER -j ufw-user-forward
+-A DOCKER-USER -j DROP -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -d 192.168.0.0/16
+-A DOCKER-USER -j DROP -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -d 10.0.0.0/8
+-A DOCKER-USER -j DROP -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -d 172.16.0.0/12
+-A DOCKER-USER -j DROP -p udp -m udp --dport 0:32767 -d 192.168.0.0/16
+-A DOCKER-USER -j DROP -p udp -m udp --dport 0:32767 -d 10.0.0.0/8
+-A DOCKER-USER -j DROP -p udp -m udp --dport 0:32767 -d 172.16.0.0/12
+-A DOCKER-USER -j RETURN
+COMMIT
+# END UFW AND DOCKER
+EOF
+fi
+
+echo "y" | ufw enable >/dev/null
+ufw reload >/dev/null
+log "UFW включен."
+
+# ======================================================
+# 6. FAIL2BAN 
+# ======================================================
+log "Настройка Fail2Ban..."
+cat > /etc/fail2ban/jail.local <<EOF
+[DEFAULT]
+bantime  = 1h
+findtime = 10m
+maxretry = 5
+banaction = ufw
+backend = systemd
+
+[sshd]
+enabled = true
+port    = $SSH_PORT
+logpath = %(sshd_log)s
+maxretry = 3
+EOF
+
+systemctl restart fail2ban
+systemctl enable fail2ban >/dev/null 2>&1
+
+# ======================================================
+# 7. SYSCTL (ТЮНИНГ ЯДРА)
+# ======================================================
+log "Применение сетевых оптимизаций и защиты TCP/IP..."
+cat > /etc/sysctl.d/99-vps-secure.conf <<'EOF'
+net.ipv4.tcp_syncookies = 1
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.all.secure_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.core.rmem_max = 134217728
+net.core.wmem_max = 134217728
+net.ipv4.tcp_rmem = 4096 87380 134217728
+net.ipv4.tcp_wmem = 4096 65536 134217728
+# Безопасность IPv6 (раскомментируйте следующие 2 строки, если IPv6 не нужен)
+# net.ipv6.conf.all.disable_ipv6 = 1
+# net.ipv6.conf.default.disable_ipv6 = 1
+EOF
+sysctl --system >/dev/null 2>&1
+
+# ======================================================
+# 8. ВРЕМЯ
+# ======================================================
+log "Синхронизация времени..."
+timedatectl set-timezone UTC
+timedatectl set-ntp true
+
+# ======================================================
+# 9. ФИНАЛ
+# ======================================================
+SERVER_IP=$(curl -s -4 --max-time 3 ifconfig.me || echo "IP_НЕ_ОПРЕДЕЛЕН")
+
+clear
+echo -e "${GREEN}======================================================${NC}"
+echo -e "${GREEN} ✅ VPS УСПЕШНО НАСТРОЕН И ЗАЩИЩЕН${NC}"
+echo -e "${GREEN}======================================================${NC}"
+echo -e "Пользователь: ${YELLOW}$USERNAME${NC}"
+echo -e "Сгенерированный пароль для sudo: ${YELLOW}$USER_PASS${NC}"
+echo -e "Новый SSH порт: ${YELLOW}$SSH_PORT${NC}"
+echo -e "Команда для входа: ${YELLOW}ssh -p $SSH_PORT $USERNAME@$SERVER_IP${NC}"
+echo ""
+echo -e "${RED}⚠️ ВАЖНО: ${NC}Скопируйте и сохраните пароль! Он понадобится для выполнения команд через sudo."
+echo -e "${RED}⚠️ ВАЖНО: ${NC}Не закрывайте текущую сессию, пока не проверите"
+echo -e "возможность подключения в новом окне терминала!"
+echo -e "======================================================"
